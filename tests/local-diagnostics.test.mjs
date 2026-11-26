@@ -15,8 +15,16 @@ function fixture() {
       return f.short ? bytes.length - 1 : bytes.length;
     },
     closeSync() { f.order.push('close'); },
-    renameSync(from, to) { f.order.push('rename'); f.files.set(to, f.files.get(from)); f.files.delete(from); },
-    unlinkSync(path) { f.files.delete(path); },
+    renameSync(from, to) {
+      f.order.push('rename');
+      if (f.renameError) throw Error('rename unavailable');
+      f.files.set(to, f.files.get(from)); f.files.delete(from);
+    },
+    unlinkSync(path) {
+      f.order.push('unlink');
+      if (f.unlinkError) throw Error('cleanup unavailable');
+      f.files.delete(path);
+    },
     statSync(path) { if (!f.files.has(path)) throw Error('missing'); return { size: f.files.get(path).length }; },
     readTextSync(path) { return f.files.get(path); }
   };
@@ -40,7 +48,18 @@ test('failed/partial writes retain the previous published status', () => {
   f.writeAtomicText('/test/status', 'new complete status');
   assert.equal(f.files.get('/test/status'), 'old complete status');
   assert.ok(!f.order.includes('rename'));
+  assert.deepEqual(f.order, ['write', 'close', 'unlink']);
   assert.equal(f.files.size, 1);
+});
+
+test('rename failures retain the prior status and attempt best-effort temporary cleanup', () => {
+  for (const unlinkError of [false, true]) {
+    const f = fixture(); f.renameError = true; f.unlinkError = unlinkError;
+    assert.doesNotThrow(() => f.writeAtomicText('/test/status', 'new complete status'));
+    assert.equal(f.files.get('/test/status'), 'old complete status');
+    assert.deepEqual(f.order, ['write', 'close', 'rename', 'unlink']);
+    assert.equal(f.files.size, unlinkError ? 2 : 1);
+  }
 });
 
 test('lifecycle journal retains a bounded role-specific history and fixed numeric diagnostics', () => {

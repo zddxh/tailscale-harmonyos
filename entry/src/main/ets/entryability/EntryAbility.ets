@@ -10,6 +10,7 @@ import { window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { recordLifecycle } from '../services/LocalDiagnostics';
 import { vpnExtensionBinding } from '../services/VpnExtensionBinding';
+import { appExitDiagnostics } from '../services/AppExitDiagnostics';
 
 const DOMAIN = 0x0000;
 const TAG = 'TailscaleOHOS';
@@ -39,6 +40,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    appExitDiagnostics.start(this.context.filesDir, launchParam);
     recordLifecycle(this.context.filesDir, 'ui', 'created', launchParam.lastExitReason,
       launchParam.lastExitDetailInfo?.pid ?? 0, launchParam.lastExitDetailInfo?.timestamp ?? 0);
     vpnExtensionBinding.start(this.context);
@@ -87,6 +89,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    appExitDiagnostics.stop();
     vpnExtensionBinding.stop();
     recordLifecycle(this.context.filesDir, 'ui', 'destroyed');
   }

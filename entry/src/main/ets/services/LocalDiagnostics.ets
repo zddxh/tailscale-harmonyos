@@ -9,6 +9,7 @@ const temporaryInstance: number = Math.floor(Math.random() * 0x7fffffff);
 export function writeAtomicText(path: string, content: string): void {
   const temporaryPath: string = `${path}.tmp-${temporaryInstance}-${++temporarySequence}`;
   let file: fileIo.File | undefined = undefined;
+  let published: boolean = false;
   try {
     const bytes: Uint8Array = new util.TextEncoder().encodeInto(content);
     file = fileIo.openSync(temporaryPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY);
@@ -19,13 +20,16 @@ export function writeAtomicText(path: string, content: string): void {
     fileIo.closeSync(file);
     file = undefined;
     fileIo.renameSync(temporaryPath, path);
+    published = true;
   } catch (_error) {
     // Diagnostics are best effort and must never tear down a working tunnel.
   } finally {
     if (file !== undefined) {
       try { fileIo.closeSync(file); } catch (_closeError) {}
     }
-    try { fileIo.unlinkSync(temporaryPath); } catch (_cleanupError) {}
+    if (!published) {
+      try { fileIo.unlinkSync(temporaryPath); } catch (_cleanupError) {}
+    }
   }
 }
 
