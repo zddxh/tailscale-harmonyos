@@ -5,32 +5,32 @@ import { inspectVpnStatus } from '../entry/src/main/ets/services/VpnStatusPolicy
 
 function fixture() {
   const f = { now: 100000, status: '', calls: [], timers: new Map(), nextTimer: 0,
-    ownerResult: 'OK | state=Running | tun=false' };
+    ownerResult: 'OK | state=Running | tun=false', events: [], stopError: false, dnsWait: undefined };
   const native = {
     backendStart() { f.calls.push('acquire'); return f.ownerResult; },
     async backendVpnConfigAsync() { f.calls.push('config'); return '{}'; },
-    async backendMagicDNSProbeURLAsync() { return 'SKIPPED'; },
+    async backendMagicDNSProbeURLAsync() { f.now += f.magicDelayMs ?? 0; return 'SKIPPED'; },
     async backendStopAsync() { f.calls.push('release'); return 'OK'; },
     async backendSnapshot() { throw Error('foreign owner must not be queried through local core'); }
   };
   const { BridgeStatus } = loadArkTS('entry/src/main/ets/components/BridgeStatus.ets', {
     'libtailscale_ohos.so': { default: native },
-    '../services/PhysicalDNS': { PhysicalDNS: class { async start() {} stop() {} } },
+    '../services/PhysicalDNS': { PhysicalDNS: class { async start() { await f.dnsWait; } stop() {} } },
     '../services/VpnStatusPolicy': { inspectVpnStatus },
-    '../services/LocalDiagnostics': { recordLifecycle() {} },
-    '../services/VpnExtensionBinding': { vpnExtensionBinding: { allowNewConnection() {} } },
+    '../services/LocalDiagnostics': { recordLifecycle(...args) { f.events.push(args[2]); } },
+    '../services/VpnExtensionBinding': { vpnExtensionBinding: { allowNewConnection() {}, beforeManualStop() {} } },
     '@kit.AbilityKit': {},
     '@kit.BasicServicesKit': { deviceInfo: { marketName: 'test', productModel: 'test' } },
     '@kit.CoreFileKit': { fileIo: { accessSync() { return true; }, readTextSync() { return f.status; } } },
-    '@kit.PerformanceAnalysisKit': { hilog: { error() {} } },
+    '@kit.PerformanceAnalysisKit': { hilog: { error() {}, info() {} } },
     '@kit.ArkUI': {},
     '@kit.UIDesignKit': {},
     '@kit.NetworkKit': { vpnExtension: {
-      async startVpnExtensionAbility() { f.calls.push('vpn-start'); },
-      async stopVpnExtensionAbility() { f.calls.push('vpn-stop'); }
+      async startVpnExtensionAbility(want) { f.calls.push('vpn-start'); f.want = want; },
+      async stopVpnExtensionAbility() { f.calls.push('vpn-stop'); if (f.stopError) throw { code: 1 }; await f.stopWait; }
     } }
   }, {
-    Date: { now: () => f.now }, Scroller: class {},
+    Date: { now: () => f.now }, Scroller: class {}, $r: key => key,
     setTimeout(callback, delay) { const id = ++f.nextTimer; f.timers.set(id, { callback, delay }); return id; },
     clearTimeout(id) { f.timers.delete(id); },
     setInterval() { return 1; }, clearInterval() {}
@@ -116,4 +116,126 @@ test('reappearing UI and its delayed recovery can reclaim a destroyed session de
     assert.deepEqual(f.calls, ['acquire']);
     assert.equal(f.ui.vpnBackendNeedsRestore, false);
   }
+});
+
+
+test('handoff carries the current prepared configuration and display accepts proven readiness immediately', async () => {
+  const f = fixture();
+  await f.ui.startVpnProbe();
+  assert.equal(f.want.parameters.tailscaleVpnConfig, '{}');
+  assert.equal(f.want.parameters.tailscaleVpnConfigAtMs, f.now);
+  f.ui.connectInProgress = true;
+  f.ui.connectionStartedAtMs = f.now;
+  f.status = `OK | state=Running | tun=true | heartbeatMs=${f.now}`;
+  f.ui.refreshVpnProbeStatus();
+  assert.equal(f.ui.connectInProgress, false);
+  assert.equal(f.ui.isConnected(), true);
+  assert.equal(f.timers.size, 0);
+});
+
+
+test('confirmed stop is visible while management core prepares, without pretending a pending stop succeeded', async () => {
+  const f = fixture(); let finishStop;
+  f.stopWait = new Promise(resolve => { finishStop = resolve; });
+  f.dnsWait = new Promise(() => {});
+  f.ui.backendReady = true;
+  f.ui.hasAuthenticatedSession = true;
+  f.ui.peers = [{ name: 'existing peer' }];
+  f.ui.vpnStatus = 'OK | state=Running | tun=true';
+  f.ui.stopVpnProbe();
+  assert.equal(f.ui.vpnStopConfirmed, false);
+  assert.equal(f.ui.isConnected(), true);
+  finishStop();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.ui.connectionTitle(), 'app.string.connection_disconnected');
+  assert.equal(f.ui.connectionDescription(), 'app.string.description_disconnected');
+  assert.equal(f.ui.isBackendLoading(), true, 'reconnect remains gated on management readiness');
+  assert.equal(f.ui.devicesLoading, false, 'existing peer list is retained during background preparation');
+  assert.equal(f.ui.shouldShowDevicesLoading(), false, 'HomeContent renders retained peers, not the loading panel');
+  assert.equal(f.ui.peers.length, 1);
+  assert.ok(f.events.includes('stop-success'));
+  assert.equal(f.ui.vpnStopPending, false);
+});
+
+test('rejected system stop retains an uncertain active session and never claims disconnected', async () => {
+  const f = fixture(); f.stopError = true; f.ui.backendReady = true;
+  f.ui.vpnStatus = 'OK | state=Running | tun=true';
+  f.ui.stopVpnProbe(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.ui.vpnStopConfirmed, false);
+  assert.equal(f.ui.hasActiveVpnSession(), true);
+  assert.notEqual(f.ui.connectionTitle(), 'app.string.connection_disconnected');
+  assert.equal(f.ui.connectionDescription(), '断开失败，请重试。');
+  assert.deepEqual(f.calls, ['vpn-stop']);
+  assert.ok(f.events.includes('stop-failed'));
+});
+
+
+test('configuration age includes work after acquisition rather than refreshing at handoff', async () => {
+  const f = fixture(); const acquiredAt = f.now;
+  f.magicDelayMs = 31000;
+  await f.ui.startVpnProbe();
+  assert.equal(f.want.parameters.tailscaleVpnConfigAtMs, acquiredAt);
+  assert.equal(f.now - f.want.parameters.tailscaleVpnConfigAtMs, 31000);
+});
+
+
+test('device loading bypass is limited to confirmed stopped sessions with retained peers', () => {
+  const f = fixture(); f.ui.backendReady = false; f.ui.devicesLoading = false;
+  f.ui.vpnStopConfirmed = true;
+  assert.equal(f.ui.shouldShowDevicesLoading(), true, 'an empty list still loads');
+  f.ui.peers = [{ name: 'existing peer' }];
+  assert.equal(f.ui.shouldShowDevicesLoading(), false);
+  f.ui.vpnStopConfirmed = false;
+  assert.equal(f.ui.shouldShowDevicesLoading(), true, 'ordinary initialization still loads');
+  f.ui.vpnStopConfirmed = true; f.ui.vpnStatusUncertain = true;
+  assert.equal(f.ui.shouldShowDevicesLoading(), true, 'uncertain stop does not bypass loading');
+});
+
+
+async function settle() { await new Promise(resolve => setImmediate(resolve)); }
+async function runOwnershipRetry(f) {
+  const timer = [...f.timers.entries()].find(([, value]) => value.delay === 250);
+  assert.ok(timer, 'ownership release retry must be scheduled');
+  f.timers.delete(timer[0]); f.now += 250; timer[1].callback(); await settle();
+}
+
+test('confirmed manual stop tolerates a short lock-release delay without displaying an active session', async () => {
+  const f = fixture(); f.ui.vpnStopConfirmed = true;
+  f.ownerResult = 'BUSY | backend owned by another process';
+  const pending = f.ui.startBackend(); await settle();
+  assert.equal(f.ui.connectionTitle(), 'app.string.connection_disconnected');
+  assert.equal(f.ui.vpnStatusUncertain, false);
+  await f.ui.refreshBackendStatus();
+  assert.equal(f.ui.backendReady, false, 'scheduled status refresh cannot query a core before ownership is acquired');
+  f.ownerResult = 'OK | backend starting';
+  await runOwnershipRetry(f); await pending;
+  assert.deepEqual(f.calls, ['acquire', 'acquire']);
+  assert.equal(f.ui.uiOwnsBackend, true);
+  assert.equal(f.ui.vpnStatusUncertain, false);
+  assert.equal(f.ui.isBackendLoading(), true, 'reconnect still waits for core readiness');
+});
+
+test('persistent ownership after confirmed stop returns to conservative uncertainty within two seconds', async () => {
+  const f = fixture(); f.ui.vpnStopConfirmed = true;
+  f.ownerResult = 'BUSY | backend owned by another process';
+  const pending = f.ui.startBackend(); await settle();
+  for (let i = 0; i < 8; i++) await runOwnershipRetry(f);
+  await pending;
+  assert.equal(f.now, 102000);
+  assert.equal(f.calls.length, 9);
+  assert.equal(f.ui.vpnStatusUncertain, true);
+  assert.equal(f.ui.backendOwnedElsewhere, true);
+  assert.equal(f.timers.size, 0);
+  assert.ok(!f.calls.includes('release'), 'never stops the current owner');
+});
+
+test('leaving the page cancels ownership retries before another native acquisition', async () => {
+  const f = fixture(); f.ui.vpnStopConfirmed = true;
+  f.ownerResult = 'BUSY | backend owned by another process';
+  const pending = f.ui.startBackend(); await settle();
+  f.ui.aboutToDisappear();
+  await runOwnershipRetry(f); await pending;
+  assert.deepEqual(f.calls, ['acquire']);
+  assert.equal(f.ui.vpnStatusUncertain, false);
+  assert.equal(f.ui.backendStartPending, undefined);
 });

@@ -20,7 +20,6 @@ import {
   hdsMaterial
 } from '@kit.UIDesignKit';
 
-const MIN_CONNECTION_LOADING_MS: number = 1400;
 const VPN_HEARTBEAT_TIMEOUT_MS: number = 120000;
 
 interface ExitNodeChoice {
@@ -105,6 +104,7 @@ export struct BridgeStatus {
   @State vpnStatus: string = 'HarmonyOS VPN Extension Stopped';
   @State vpnStatusUncertain: boolean = false;
   @State vpnStopPending: boolean = false;
+  @State vpnStopConfirmed: boolean = false;
   @State connectionFailureDetail: string = '';
   @State magicDNSProbeStatus: string = 'MagicDNS Probe Pending';
   @State exitNodes: ExitNodeChoice[] = [];
@@ -140,7 +140,6 @@ export struct BridgeStatus {
   @State layoutWidth: number = 360;
   @State expandedPeerKeys: string[] = [];
   private connectionPollTimer: number = -1;
-  private connectionCompletionTimer: number = -1;
   private connectionStartedAtMs: number = 0;
   private vpnFailureAtMs: number = 0;
   private extensionStartupFailed: boolean = false;
@@ -207,7 +206,6 @@ export struct BridgeStatus {
     this.lifecycleGeneration++;
     this.physicalDNS.stop();
     this.stopConnectionPolling();
-    this.clearConnectionCompletionTimer();
     this.stopHealthPolling();
     this.stopLoginPolling();
     this.clearLifecycleTimers();
@@ -281,7 +279,7 @@ export struct BridgeStatus {
     const generation: number = this.lifecycleGeneration;
     this.lastOwnershipCheckMs = Date.now();
     this.backendReady = false;
-    this.devicesLoading = true;
+    this.devicesLoading = !this.vpnStopConfirmed || this.peers.length === 0;
     this.backendStatus = 'Tailscale backend starting | capturing physical DNS';
     try {
       await this.physicalDNS.start((status: string) => {
@@ -293,7 +291,24 @@ export struct BridgeStatus {
       // The excluded UI backend can authenticate using the physical network
       // even if base DNS capture is unavailable. Keep its diagnostic visible.
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      this.backendStatus = nativeBridge.backendStart(`${context.filesDir}/tailscale`, this.deviceModel());
+      let startStatus: string = nativeBridge.backendStart(`${context.filesDir}/tailscale`, this.deviceModel());
+      if (this.vpnStopConfirmed && startStatus === 'BUSY | backend owned by another process') {
+        // The system stop can complete before the extension releases its lock.
+        // Wait briefly without blocking the UI or touching the other owner.
+        const retryDeadlineMs: number = Date.now() + 2000;
+        for (let attempt: number = 0; attempt < 8 &&
+          startStatus === 'BUSY | backend owned by another process'; attempt++) {
+          await new Promise<void>((resolve: () => void) => { setTimeout(resolve, 250); });
+          if (generation !== this.lifecycleGeneration) {
+            return;
+          }
+          if (Date.now() > retryDeadlineMs) {
+            break;
+          }
+          startStatus = nativeBridge.backendStart(`${context.filesDir}/tailscale`, this.deviceModel());
+        }
+      }
+      this.backendStatus = startStatus;
       if (this.backendStatus === 'BUSY | backend owned by another process') {
         this.backendOwnedElsewhere = true;
         this.foreignOwnerObservedAtMs = Date.now();
@@ -333,7 +348,7 @@ export struct BridgeStatus {
   }
 
   private async refreshBackendStatus(): Promise<void> {
-    if (this.refreshInFlight || this.backendOwnedElsewhere) {
+    if (this.refreshInFlight || this.backendOwnedElsewhere || this.backendStartPending !== undefined) {
       return;
     }
     const generation: number = this.lifecycleGeneration;
@@ -535,16 +550,15 @@ export struct BridgeStatus {
     if (this.connectInProgress || this.isConnecting() || this.vpnStatusUncertain || this.vpnStopPending) {
       return;
     }
-    this.clearConnectionCompletionTimer();
     this.connectionFailureDetail = '';
     this.vpnFailureAtMs = 0;
     this.vpnRequestStartedAtMs = 0;
     this.vpnRequestAcceptedAtMs = 0;
     this.connectionStartedAtMs = Date.now();
+    this.vpnStopConfirmed = false;
     vpnExtensionBinding.allowNewConnection();
     this.setConnectInProgress(true);
-    // Let the button render its loading state before the native/VPN calls.
-    this.scheduleLifecycleTask(() => this.startVpnProbe(), 300);
+    this.startVpnProbe();
   }
 
   private async startVpnProbe(): Promise<void> {
@@ -570,12 +584,14 @@ export struct BridgeStatus {
         this.setConnectInProgress(false);
         return;
       }
+      let configCreatedAtMs: number = Date.now();
       let backendConfig: string = await nativeBridge.backendVpnConfigAsync();
       for (let attempt: number = 0; restoreBackend && backendConfig.startsWith('FAILED') &&
         attempt < 60; attempt++) {
         await new Promise<void>((resolve: () => void) => {
           setTimeout(resolve, 250);
         });
+        configCreatedAtMs = Date.now();
         backendConfig = await nativeBridge.backendVpnConfigAsync();
       }
       if (backendConfig.startsWith('FAILED')) {
@@ -586,6 +602,7 @@ export struct BridgeStatus {
           // A bounded data-plane probe can establish a direct peer path when
           // the control session is authenticated but DERP is unavailable.
           await nativeBridge.backendPeerProbeAsync();
+          configCreatedAtMs = Date.now();
           backendConfig = await nativeBridge.backendVpnConfigAsync();
         }
       }
@@ -613,7 +630,9 @@ export struct BridgeStatus {
       this.uiOwnsBackend = false;
       this.vpnStatus = 'Requesting HarmonyOS VPN authorization';
       this.vpnRequestStartedAtMs = Date.now();
-      await vpnExtension.startVpnExtensionAbility(this.vpnWant());
+      const want: Want = this.vpnWant();
+      want.parameters = { tailscaleVpnConfig: backendConfig, tailscaleVpnConfigAtMs: configCreatedAtMs };
+      await vpnExtension.startVpnExtensionAbility(want);
       this.vpnRequestAcceptedAtMs = Date.now();
       this.vpnStatus = 'HarmonyOS VPN Extension start requested';
       this.startConnectionPolling();
@@ -639,7 +658,6 @@ export struct BridgeStatus {
     this.connectionFailureDetail = detail;
     this.vpnFailureAtMs = Date.now();
     this.vpnRequestAcceptedAtMs = 0;
-    this.clearConnectionCompletionTimer();
     this.stopConnectionPolling();
     this.setConnectInProgress(false);
   }
@@ -667,11 +685,15 @@ export struct BridgeStatus {
     this.vpnStopPending = true;
     vpnExtensionBinding.beforeManualStop();
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const stopStartedAtMs: number = Date.now();
     recordLifecycle(context.filesDir, 'ui', 'manual-disconnect');
-    this.clearConnectionCompletionTimer();
     this.setConnectInProgress(false);
     vpnExtension.stopVpnExtensionAbility(this.vpnWant())
       .then(() => {
+        this.vpnStopConfirmed = true;
+        recordLifecycle(context.filesDir, 'ui', 'stop-success');
+        hilog.info(0x0000, 'TailscaleVpnUI', 'VPN stop complete. elapsedMs=%{public}d',
+          Date.now() - stopStartedAtMs);
         this.vpnStatusUncertain = false;
         this.backendOwnedElsewhere = false;
         this.uiOwnsBackend = false;
@@ -682,6 +704,11 @@ export struct BridgeStatus {
         this.scheduleLifecycleTask(() => this.refreshBackendStatus(), 1500);
       })
       .catch((error: BusinessError) => {
+        this.vpnStopConfirmed = false;
+        this.vpnStatusUncertain = true;
+        recordLifecycle(context.filesDir, 'ui', 'stop-failed', -1, 0, 0, error.code ?? -1);
+        hilog.error(0x0000, 'TailscaleVpnUI', 'VPN stop failed. code=%{public}d elapsedMs=%{public}d',
+          error.code ?? -1, Date.now() - stopStartedAtMs);
         this.vpnStatus = `FAILED | VPN stop | code=${error.code}`;
       })
       .finally(() => { this.vpnStopPending = false; });
@@ -729,7 +756,6 @@ export struct BridgeStatus {
     this.vpnStatus = 'UNKNOWN | VPN session | checking ownership and activity';
     this.backendReady = true;
     this.devicesLoading = false;
-    this.clearConnectionCompletionTimer();
   }
 
   private refreshVpnProbeStatus(): boolean {
@@ -795,26 +821,16 @@ export struct BridgeStatus {
       }
       this.vpnStatusUncertain = false;
       this.uiOwnsBackend = false;
-      if (observation.kind === 'running' && this.connectInProgress) {
-        const remainingMs: number = MIN_CONNECTION_LOADING_MS -
-          (Date.now() - this.connectionStartedAtMs);
-        if (remainingMs > 0) {
-          if (this.connectionCompletionTimer < 0) {
-            this.connectionCompletionTimer = setTimeout(() => {
-              this.commitConnectedStatus();
-            }, remainingMs);
-          }
-          return true;
-        }
-      }
       this.vpnStatus = visibleStatus;
       if (observation.kind === 'running') {
+        if (this.connectInProgress) {
+          recordLifecycle(context.filesDir, 'ui', 'connection-ready');
+        }
         this.connectionFailureDetail = '';
         this.vpnFailureAtMs = 0;
         this.extensionStartupFailed = false;
         this.vpnBackendNeedsRestore = false;
         this.vpnRequestAcceptedAtMs = 0;
-        this.clearConnectionCompletionTimer();
         this.setConnectInProgress(false);
       }
       return true;
@@ -846,34 +862,22 @@ export struct BridgeStatus {
 
   private startConnectionPolling(): void {
     this.stopConnectionPolling();
+    this.refreshVpnProbeStatus();
+    if (!this.connectInProgress) {
+      return;
+    }
     this.connectionPollTimer = setInterval(() => {
       this.refreshVpnProbeStatus();
-      if (this.vpnStatus.includes('state=Running') || this.vpnStatus.startsWith('FAILED')) {
+      if (!this.connectInProgress) {
         this.stopConnectionPolling();
       }
-    }, 1000);
+    }, 250);
   }
 
   private stopConnectionPolling(): void {
     if (this.connectionPollTimer >= 0) {
       clearInterval(this.connectionPollTimer);
       this.connectionPollTimer = -1;
-    }
-  }
-
-  private clearConnectionCompletionTimer(): void {
-    if (this.connectionCompletionTimer >= 0) {
-      clearTimeout(this.connectionCompletionTimer);
-      this.connectionCompletionTimer = -1;
-    }
-  }
-
-  private commitConnectedStatus(): void {
-    this.clearConnectionCompletionTimer();
-    // Re-read the heartbeat: the extension may have stopped during the delay.
-    this.refreshVpnProbeStatus();
-    if (this.isConnected()) {
-      this.stopConnectionPolling();
     }
   }
 
@@ -944,6 +948,11 @@ export struct BridgeStatus {
 
   private isBackendLoading(): boolean {
     return !this.backendReady && !this.hasConnectionProblem();
+  }
+
+  private shouldShowDevicesLoading(): boolean {
+    const retainStoppedPeers: boolean = this.isConfirmedStopped() && this.peers.length > 0;
+    return this.devicesLoading || (this.isBackendLoading() && !retainStoppedPeers);
   }
 
   private setConnectInProgress(inProgress: boolean): void {
@@ -1067,7 +1076,14 @@ export struct BridgeStatus {
       $r('app.string.setting_disabled');
   }
 
+  private isConfirmedStopped(): boolean {
+    return this.vpnStopConfirmed && !this.vpnStatusUncertain && !this.isConnected() && !this.isConnecting();
+  }
+
   private connectionTitle(): ResourceStr {
+    if (this.isConfirmedStopped()) {
+      return $r('app.string.connection_disconnected');
+    }
     if (this.vpnStatusUncertain) {
       return $r('app.string.connection_checking');
     }
@@ -1090,6 +1106,12 @@ export struct BridgeStatus {
   }
 
   private connectionDescription(): ResourceStr {
+    if (this.isConfirmedStopped()) {
+      return $r('app.string.description_disconnected');
+    }
+    if (this.vpnStatus.startsWith('FAILED | VPN stop')) {
+      return '断开失败，请重试。';
+    }
     if (this.vpnStatusUncertain) {
       return $r('app.string.description_checking');
     }
@@ -2326,7 +2348,7 @@ export struct BridgeStatus {
     Column({ space: 12 }) {
       this.ConnectionPanel()
       this.ExitNodePanel()
-      if (this.isBackendLoading() || this.devicesLoading) {
+      if (this.shouldShowDevicesLoading()) {
         this.DevicesLoadingPanel()
       } else if (!this.isAuthenticated()) {
         this.DevicesSignedOutPanel()

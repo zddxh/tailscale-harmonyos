@@ -1,0 +1,25 @@
+{
+  "date": "2026-12-01",
+  "version": "0.3.19-harmony.4",
+  "versionCode": 3190019,
+  "hapSha256": "98090916ccc98d96aca1afa6369b3f891466f77f880d8f1c9e3414f5d4b73328",
+  "installed": true,
+  "oldVersion": "0.3.19-harmony.3",
+  "baselineSeconds": [
+    27.586954875005176,
+    16.49882204199821
+  ],
+  "optimizedConnectSeconds": [
+    7.821,
+    7.798,
+    8.167
+  ],
+  "finalConnectSeconds": 8.091,
+  "manualStopSystemCallbackMs": 5,
+  "manualStopExtensionDestroyedMs": 7,
+  "stoppedUiObservedWithinSeconds": 1.5,
+  "hostTestsPassed": 40,
+  "httpMagicDnsVerified": true,
+  "backgroundDisconnectFixed": false,
+  "scope": "Single device and current Wi-Fi; timing includes HDC input/read overhead; earlier final UI fixes did not change the connection engine."
+}

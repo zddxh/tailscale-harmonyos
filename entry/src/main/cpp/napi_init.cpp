@@ -364,6 +364,41 @@ napi_value BackendStart(napi_env env, napi_callback_info info)
     return result;
 }
 
+napi_value BackendPrepareVpn(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 1) {
+        napi_throw_type_error(env, nullptr, "backendPrepareVpn requires one state directory");
+        return nullptr;
+    }
+    size_t length = 0;
+    if (napi_get_value_string_utf8(env, args[0], nullptr, 0, &length) != napi_ok ||
+        length == 0 || length > 4096) {
+        napi_throw_type_error(env, nullptr, "State directory must be a nonempty string of at most 4096 bytes");
+        return nullptr;
+    }
+    std::vector<char> stateDir(length + 1, '\0');
+    if (napi_get_value_string_utf8(env, args[0], stateDir.data(), stateDir.size(), &length) != napi_ok ||
+        std::string(stateDir.data(), length).find('\0') != std::string::npos) {
+        napi_throw_type_error(env, nullptr, "Invalid state directory string");
+        return nullptr;
+    }
+    char* message = TSBackendPrepareVpn(stateDir.data());
+    if (message == nullptr) {
+        napi_throw_error(env, nullptr, "Failed to prepare VPN backend ownership");
+        return nullptr;
+    }
+    napi_value result = nullptr;
+    const napi_status status = napi_create_string_utf8(env, message, NAPI_AUTO_LENGTH, &result);
+    TSFreeString(message);
+    if (status != napi_ok) {
+        napi_throw_error(env, nullptr, "Failed to return VPN backend ownership status");
+        return nullptr;
+    }
+    return result;
+}
+
 napi_value BackendStop(napi_env env, napi_callback_info info)
 {
     (void)info;
@@ -772,6 +807,7 @@ static napi_value Init(napi_env env, napi_value exports)
         {"probeEngine", nullptr, ProbeEngine, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"probeEngineAsync", nullptr, ProbeEngineAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendStart", nullptr, BackendStart, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"backendPrepareVpn", nullptr, BackendPrepareVpn, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendStop", nullptr, BackendStop, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendLogout", nullptr, BackendLogout, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendStatus", nullptr, BackendStatus, nullptr, nullptr, nullptr, napi_default, nullptr},

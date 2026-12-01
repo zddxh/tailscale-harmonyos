@@ -102,6 +102,7 @@ test('bind-only cold start never initializes a VPN or stops a native core', () =
   let vpnStops = 0; let nativeStops = 0; let rpcObjects = 0;
   const events = [];
   const { default: Extension } = loadArkTS('entry/src/main/ets/vpnextensionability/TailscaleVpnExtensionAbility.ets', {
+    '../services/VpnConfigHandoff': { isFreshVpnConfig: () => false },
     '@kit.NetworkKit': {
       VpnExtensionAbility: class { context = { filesDir: '/test' }; },
       vpnExtension: {

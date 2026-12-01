@@ -72,6 +72,14 @@ func TSBackendStart(stateDir *C.char, deviceModel *C.char) *C.char {
 	return C.CString(harmonyBackend.start(C.GoString(stateDir), C.GoString(deviceModel)))
 }
 
+//export TSBackendPrepareVpn
+func TSBackendPrepareVpn(stateDir *C.char) *C.char {
+	if stateDir == nil {
+		return C.CString("FAILED | VPN backend | missing state directory")
+	}
+	return C.CString(harmonyBackend.prepareVpn(C.GoString(stateDir)))
+}
+
 //export TSBackendStop
 func TSBackendStop() *C.char {
 	return C.CString(harmonyBackend.stop())

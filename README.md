@@ -6,6 +6,10 @@ Tailscale 的非官方鸿蒙原生移植项目，包含 ArkTS 界面、VPN 扩�
 
 ## 当前版本
 
+工作分支已完成 `0.3.19-harmony.4`（3190019）连接加速，并安装到测试手机：同一 Wi-Fi 下连接从旧版一轮 16.5 秒降至约 7.8–8.2 秒；最终包复测 8.1 秒。系统确认断开后及时显示未连接，后台管理核心准备与 VPN 状态分开。此版本暂未发布到 GitHub Release，详情见 [连接速度验证](FAST-CONNECT-REPORT.md)。
+
+**后台长连仍有未解决问题：** `.3` 修复了已定位的 FD 泄漏，但后续仍出现约 15 分钟后台进程被强制结束；`.4` 增加退出诊断，本次连接加速不代表该问题已修复。
+
 [v0.3.19-harmony.3 后台断连修复版](https://github.com/zddxh/tailscale-harmonyos/releases/tag/v0.3.19-harmony.3)。旧版真机回归确认：退到后台后 287.028 秒，系统因 `ResourceLeak:Fd Leak` 终止应用，VPN 进程当时有 20,313 个文件描述符。此次修补 OpenHarmony Go 工具链中网络接口查询未释放 socket 和 `getifaddrs` 结果的问题，并加入核心独占、状态判断和 VPN 扩展绑定的防御性改进。
 
 新版已安装到 HarmonyOS 7 / API 26 真机。**应用持续在后台 757.335 秒（约 12 分 37 秒）后仍保持连接，VPN FD 从初始 51 降至 50 并保持稳定**；随后通过完整 MagicDNS 域名访问测试页，返回 HTTP 200。手动断开后观察 55.105 秒，保持未连接；主动重连后再次确认 TUN 与 HTTP 访问正常。这是单台设备、一次有限时长的验证，不代表无限期或所有系统条件下的长连保证。详情见 [后台修复报告](BACKGROUND-REPORT.md) 和 [验证记录](BACKGROUND-VERIFICATION.json)。

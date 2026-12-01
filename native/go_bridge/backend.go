@@ -110,6 +110,42 @@ func (b *backendController) start(stateDir, deviceModel string) string {
 	return b.startWithDevice(stateDir, deviceModel, nil)
 }
 
+// prepareVpn reserves the state store before HarmonyOS changes its system VPN.
+// The UI supplies fresh tunnel configuration, so no temporary tsnet server is
+// needed. stop releases this reservation if TUN creation is cancelled or fails.
+func (b *backendController) prepareVpn(stateDir string) string {
+	b.lifecycleMu.Lock()
+	defer b.lifecycleMu.Unlock()
+	b.mu.Lock()
+	initialized := b.server != nil || b.client != nil || b.starting || b.startDone != nil
+	b.mu.Unlock()
+	if initialized {
+		return "BUSY | VPN backend already initialized"
+	}
+	if stateDir == "" {
+		return "FAILED | VPN backend | missing state directory"
+	}
+	directory, err := filepath.Abs(stateDir)
+	if err != nil {
+		return "FAILED | VPN backend | invalid state directory"
+	}
+	if b.ownership != nil {
+		if b.ownership.directory != directory {
+			return "FAILED | VPN backend | state directory changed"
+		}
+		return "OK | VPN backend ownership prepared"
+	}
+	owner, err := acquireBackendOwnership(directory)
+	if err != nil {
+		if errors.Is(err, errBackendOwned) {
+			return backendOwnedStatus
+		}
+		return "FAILED | backend ownership unavailable"
+	}
+	b.ownership = owner
+	return "OK | VPN backend ownership prepared"
+}
+
 func (b *backendController) stop() string {
 	b.lifecycleMu.Lock()
 	defer b.lifecycleMu.Unlock()

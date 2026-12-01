@@ -6,6 +6,7 @@ import nativeBridge from 'libtailscale_ohos.so';
 import { PhysicalDNS } from '../services/PhysicalDNS';
 import { recordLifecycle, writeAtomicText } from '../services/LocalDiagnostics';
 import { rpc } from '@kit.IPCKit';
+import { isFreshVpnConfig } from '../services/VpnConfigHandoff';
 
 const DOMAIN = 0x0000;
 const TAG = 'TailscaleVpn';
@@ -26,6 +27,8 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   private latestStatus: string = '';
   private physicalDNS: PhysicalDNS = new PhysicalDNS();
   private physicalDNSStatus: string = 'Physical DNS pending';
+  private createdAtMs: number = 0;
+  private ownershipBusy: boolean = false;
 
   onCreate(want: Want): void {
     if (want.parameters?.tailscaleBindOnly === true) {
@@ -38,6 +41,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       });
       return;
     }
+    this.createdAtMs = Date.now();
     recordLifecycle(this.context.filesDir, 'vpn', 'created');
     this.writeStatus('VPN extension lifecycle entered');
     hilog.info(DOMAIN, TAG, 'VPN extension created. ability=%{public}s', want.abilityName ?? '');
@@ -45,7 +49,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       this.vpnConnection = vpnExtension.createVpnConnection(this.context);
       this.writeStatus('VPN connection object created');
       this.startStartupHeartbeat();
-      this.createProbeTun().catch((error: BusinessError) => {
+      this.createProbeTun(want).catch((error: BusinessError) => {
         this.failStartup(`FAILED | VPN startup | code=${error.code ?? -1}`);
         hilog.error(DOMAIN, TAG, 'VPN startup failed. code=%{public}d', error.code ?? -1);
       });
@@ -67,21 +71,35 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     return this.bindStub;
   }
 
-  private async createProbeTun(): Promise<void> {
+  private async createProbeTun(want: Want): Promise<void> {
     const connection = this.vpnConnection;
     if (connection === undefined) {
       return;
     }
 
-    // HarmonyOS starts a VPN Extension in its own application process. The
-    // UI process may have already authenticated, but its in-memory Go backend
-    // is not shared with this process. Restore the backend from the persistent
-    // state directory here and wait until the assigned addresses are ready.
-    const backendConfigText: string = await this.restoreBackendVpnConfig();
+    // The UI already obtained these routes from its authenticated core. A
+    // fresh handoff avoids starting another temporary core just to read them.
+    const handedConfig = want.parameters?.tailscaleVpnConfig;
+    const configAtMs = want.parameters?.tailscaleVpnConfigAtMs;
+    let backendConfigText: string;
+    if (typeof handedConfig === 'string' && typeof configAtMs === 'number' &&
+      isFreshVpnConfig(handedConfig, configAtMs, Date.now())) {
+      const prepared: string = nativeBridge.backendPrepareVpn(`${this.context.filesDir}/tailscale`);
+      if (prepared.startsWith('OK')) {
+        await this.physicalDNS.start((status: string) => { this.physicalDNSStatus = status; });
+        backendConfigText = handedConfig;
+        recordLifecycle(this.context.filesDir, 'vpn', 'config-handoff');
+      } else {
+        backendConfigText = prepared;
+      }
+    } else {
+      backendConfigText = await this.restoreBackendVpnConfig();
+    }
     if (this.destroyed) {
       return;
     }
     if (backendConfigText.startsWith('BUSY')) {
+      this.ownershipBusy = true;
       // An existing owner may still have a working tunnel. Do not destroy it
       // or run cleanup against it merely because this instance cannot start.
       this.stopStatusUpdates();
@@ -182,6 +200,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     try {
       this.writeStatus('VPN probe TUN creation pending');
       this.tunFd = await connection.create(config);
+      recordLifecycle(this.context.filesDir, 'vpn', 'tun-created');
       if (this.destroyed) {
         await connection.destroy();
         return;
@@ -199,6 +218,8 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
           return;
         }
         this.writeStatus(finalStatus);
+        recordLifecycle(this.context.filesDir, 'vpn', 'running');
+        hilog.info(DOMAIN, TAG, 'VPN startup complete. elapsedMs=%{public}d', Date.now() - this.createdAtMs);
         this.startStatusUpdates();
         // Optional diagnostics must not delay heartbeats or fail a working VPN.
         this.runPeerProbes().catch(() => {
@@ -334,6 +355,9 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     if (this.destroyed) {
       return;
     }
+    if (this.ownershipBusy) {
+      return;
+    }
     this.stopStatusUpdates();
     recordLifecycle(this.context.filesDir, 'vpn', 'startup-failed');
     this.physicalDNS.stop();
@@ -409,7 +433,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
 
   onDestroy(): void {
     this.bindStub = undefined;
-    if (this.rejectedBindOnlyStart) {
+    if (this.rejectedBindOnlyStart || this.ownershipBusy) {
       return;
     }
     recordLifecycle(this.context.filesDir, 'vpn', 'destroyed');

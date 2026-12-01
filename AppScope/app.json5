@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.example.tailscaleharmony",
     "vendor": "TailscaleOHOS contributors",
-    "versionCode": 3190018,
-    "versionName": "0.3.19-harmony.4-diagnostic",
+    "versionCode": 3190019,
+    "versionName": "0.3.19-harmony.4",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

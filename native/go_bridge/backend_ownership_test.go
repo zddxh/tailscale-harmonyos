@@ -35,6 +35,93 @@ func TestBackendOwnershipRejectsSecondEngine(t *testing.T) {
 	}
 }
 
+func TestPrepareVpnReservesWithoutStartingAndReleasesOnStop(t *testing.T) {
+	dir := t.TempDir()
+	var backend backendController
+	t.Cleanup(func() { backend.stop() })
+	for attempt := 0; attempt < 2; attempt++ {
+		if got := backend.prepareVpn(dir); got != "OK | VPN backend ownership prepared" {
+			t.Fatalf("prepare attempt %d = %q", attempt, got)
+		}
+	}
+	if backend.server != nil || backend.client != nil || backend.starting || backend.startDone != nil {
+		t.Fatal("preparing the system tunnel must not start a temporary core")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != backendOwnershipFile {
+		t.Fatalf("prepare touched backend state beyond its lock: entries=%v err=%v", entries, err)
+	}
+	var contender backendController
+	if got := contender.prepareVpn(dir); got != backendOwnedStatus {
+		t.Fatalf("second reservation = %q, want BUSY", got)
+	}
+	if contender.ownership != nil || contender.server != nil {
+		t.Fatal("busy prepare retained a resource")
+	}
+	if got := backend.stop(); got != "OK | backend stopped" {
+		t.Fatal(got)
+	}
+	if got := contender.prepareVpn(dir); got != "OK | VPN backend ownership prepared" {
+		t.Fatalf("cancelled preparation did not release ownership: %q", got)
+	}
+	if got := contender.stop(); got != "OK | backend stopped" {
+		t.Fatal(got)
+	}
+}
+
+func TestPrepareVpnRejectsActiveCoreWithoutClosingIt(t *testing.T) {
+	for _, state := range []string{"server", "starting", "startDone"} {
+		t.Run(state, func(t *testing.T) {
+			dir := t.TempDir()
+			owner, err := acquireBackendOwnership(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer owner.close()
+			backend := backendController{ownership: owner, phase: "unchanged"}
+			switch state {
+			case "server":
+				backend.server = &tsnet.Server{}
+			case "starting":
+				backend.starting = true
+			case "startDone":
+				backend.startDone = make(chan struct{})
+			}
+			if got := backend.prepareVpn(dir); got != "BUSY | VPN backend already initialized" {
+				t.Fatalf("prepare over %s = %q", state, got)
+			}
+			if backend.ownership != owner || backend.phase != "unchanged" {
+				t.Fatal("prepare disturbed the existing core")
+			}
+			if other, err := acquireBackendOwnership(dir); !errors.Is(err, errBackendOwned) {
+				if other != nil {
+					other.close()
+				}
+				t.Fatalf("prepare released an existing core's lock: %v", err)
+			}
+		})
+	}
+}
+
+func TestPrepareVpnCannotChangeReservedDirectory(t *testing.T) {
+	var backend backendController
+	if got := backend.prepareVpn(""); !strings.HasPrefix(got, "FAILED") || backend.ownership != nil {
+		t.Fatalf("empty path acquired a reservation: %q", got)
+	}
+	dir := t.TempDir()
+	if got := backend.prepareVpn(dir); !strings.HasPrefix(got, "OK") {
+		t.Fatal(got)
+	}
+	defer backend.stop()
+	owner := backend.ownership
+	if got := backend.prepareVpn(t.TempDir()); got != "FAILED | VPN backend | state directory changed" {
+		t.Fatalf("reservation changed directories: %q", got)
+	}
+	if backend.ownership != owner {
+		t.Fatal("rejected directory change replaced the ownership lock")
+	}
+}
+
 func TestBackendOwnershipStopWaitsForStartup(t *testing.T) {
 	dir := t.TempDir()
 	owner, err := acquireBackendOwnership(dir)
