@@ -1,6 +1,6 @@
 # 连接速度优化验证（2026-12-01）
 
-版本：0.3.19-harmony.4 / 3190019。已通过 USB 覆盖安装到 HarmonyOS 7 / API 26 手机，保留原登录数据；暂未发布 GitHub Release。
+版本：0.3.19-harmony.4 / 3190019。已通过 USB 覆盖安装到 HarmonyOS 7 / API 26 手机，保留原登录数据。发布文件见 [v0.3.19-harmony.4 Release](https://github.com/zddxh/tailscale-harmonyos/releases/tag/v0.3.19-harmony.4)。
 
 ## 修改
 

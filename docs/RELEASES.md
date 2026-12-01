@@ -1,10 +1,28 @@
 # 版本与交付文件
 
-最后更新：2026-11-26。当前版本为后台断连修复版；各版本的安装包、完整源码压缩包及验证材料见 GitHub Releases。
+最后更新：2026-12-01。当前版本为连接加速版；各版本的安装包、完整源码压缩包及验证材料见 GitHub Releases。
+
+## v0.3.19-harmony.4 — 连接加速版
+
+发布日期：2026-12-01。版本号 `0.3.19-harmony.4`，versionCode `3190019`。[打开 Release](https://github.com/zddxh/tailscale-harmonyos/releases/tag/v0.3.19-harmony.4)。
+
+省去 VPN 进程内一次临时核心初始化，移除人为加载等待，并修正停止后核心交接时的界面等待。同一手机、同一 Wi-Fi 下，连接由旧版一轮 16.499 秒降至 7.821、7.798、8.167 秒，最终包复测 8.091 秒。系统确认断开后显示未连接；再次连接仍须等待管理核心准备好。40/40 host tests、Go 专项 race/vet、代码审查及构建签名通过。结果仅覆盖单设备有限样本，详见报告。
+
+**已知问题：约 15 分钟后台进程被强制结束的问题仍未解决。** 本版包含脱敏退出诊断，本次连接加速不代表后台长连修复，也未重新进行 30 分钟后台测试。
+
+| 文件 | 用途 |
+| --- | --- |
+| [tailscale-harmonyos-fast-connect-signed.hap](https://github.com/zddxh/tailscale-harmonyos/releases/download/v0.3.19-harmony.4/tailscale-harmonyos-fast-connect-signed.hap) | 连接加速版开发签名安装包 |
+| [tailscale-harmonyos-fast-connect-source.zip](https://github.com/zddxh/tailscale-harmonyos/releases/download/v0.3.19-harmony.4/tailscale-harmonyos-fast-connect-source.zip) | 完整交付源码，含预构建原生库 |
+| [FAST-CONNECT-REPORT.md](https://github.com/zddxh/tailscale-harmonyos/releases/download/v0.3.19-harmony.4/FAST-CONNECT-REPORT.md) | 连接、断开验证结果及边界 |
+| [FAST-CONNECT-VERIFICATION.json](https://github.com/zddxh/tailscale-harmonyos/releases/download/v0.3.19-harmony.4/FAST-CONNECT-VERIFICATION.json) | 脱敏的机器可读验证记录 |
+| [FAST-CONNECT-SHA256SUMS](https://github.com/zddxh/tailscale-harmonyos/releases/download/v0.3.19-harmony.4/FAST-CONNECT-SHA256SUMS) | 安装包、源码包及报告校验清单 |
 
 ## v0.3.19-harmony.3 — 后台断连修复版
 
-已完成构建、签名、真机覆盖安装及 757.335 秒应用后台观察，连接与 FD 数量稳定，随后 MagicDNS / HTTP 访问成功；手动断开后保持停止 55.105 秒，主动重连及再次 HTTP 访问也通过。当前版本号 `0.3.19-harmony.3`，versionCode `3190017`。[Release 页面](https://github.com/zddxh/tailscale-harmonyos/releases/tag/v0.3.19-harmony.3)与附件如下。
+**后续已知问题：** FD 泄漏修复后仍出现约 15 分钟后台断连，已确认 VPN 与 UI 进程被 SIGKILL 结束，具体触发原因待查。本版 12 分 37 秒测试通过不代表长期后台问题已全部解决。
+
+已完成构建、签名、真机覆盖安装及 757.335 秒应用后台观察，连接与 FD 数量稳定，随后 MagicDNS / HTTP 访问成功；手动断开后保持停止 55.105 秒，主动重连及再次 HTTP 访问也通过。本版版本号 `0.3.19-harmony.3`，versionCode `3190017`。[Release 页面](https://github.com/zddxh/tailscale-harmonyos/releases/tag/v0.3.19-harmony.3)与附件如下。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -50,7 +68,7 @@ DNS 专项、构建和代码审查通过；设备使用者确认测试可用。�
 | [build.log](https://github.com/zddxh/tailscale-harmonyos/releases/download/v0.3.19-harmony.1/build.log) | 构建日志 |
 | [SHA256SUMS](https://github.com/zddxh/tailscale-harmonyos/releases/download/v0.3.19-harmony.1/SHA256SUMS) | 本版交付文件 SHA256 |
 
-该版本保留用于回溯。其连接修复已纳入当前 DNS 修复版。
+该版本保留用于回溯。其连接修复已纳入后续版本。
 
 ## 使用说明
 
